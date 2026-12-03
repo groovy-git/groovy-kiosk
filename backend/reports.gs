@@ -172,6 +172,7 @@ function apiDashboard_(p, ctx) {
     const pmap = indexBy_(rows_("Products"), "id");
     const withFill = seesFill_(ctx);
     const shelf = withFill && oneShelf_(ctx.branch_id);
+    const ml = {}; // size in ml, for the order only (not sent)
     rows_("Variants").forEach((v) => {
         const prod = pmap[v.product_id];
         if (!v.active || !prod || !prod.active) return;
@@ -181,10 +182,20 @@ function apiDashboard_(p, ctx) {
             const row = { variant_id: v.id, name: prod.name, size: v.size_label, unit: v.unit, stock_qty: q, reorder_level: v.reorder_level };
             if (withFill) row.max_level = v.max_level;
             if (shelf) row.fill = fillQty_(v, q);
+            ml[v.id] = num_(v.size_ml);
             lowStock.push(row);
         }
     });
-    lowStock.sort((a, b) => a.stock_qty - b.stock_qty);
+    // most to put back first, then the emptiest shelf (below zero is empty), then A–Z — the app's Low stock
+    // list in the same order (byFill, lib/catalog.js), so "See all" starts where this card does. No fill
+    // (a salesperson, or "All branches") leaves emptiest first, as before.
+    lowStock.sort(
+        (a, b) =>
+            (b.fill || 0) - (a.fill || 0) ||
+            Math.max(0, a.stock_qty) - Math.max(0, b.stock_qty) ||
+            a.name.localeCompare(b.name) ||
+            ml[a.variant_id] - ml[b.variant_id],
+    );
 
     const data = {
         today: {

@@ -3461,6 +3461,68 @@ check("...and works again once the header is right", xEnv.call("listSales", {}, 
     );
 }
 
+// ---- Home's low-stock card, most to fill first: the order of the app's Low stock list (byFill, lib/catalog.js) ----
+{
+    const oEnv = createEnv();
+    oEnv.ctx.setupSheets();
+    const oPwd = /Password: (\S+)/.exec(oEnv.alerts.pop())[1];
+    const OT = oEnv.call("login", { email: "owner@groovy.test", password: oPwd }).data.token;
+    const oc = (a, p, b) => oEnv.call(a, p, OT, b === undefined ? 1 : b);
+    const oCat = oc("bootstrap", {}).data.catalog.categories[0].id;
+    oc("saveSettings", { settings: { allow_negative_stock: "yes" } });
+    const names = [];
+    const mk = (name, sizes) => {
+        names.push(name);
+        const r = oc("saveProduct", {
+            name, category_id: oCat, gst_rate: 18,
+            variants: sizes.map((s, i) => Object.assign({ size_label: "50ml", size_ml: 50, mrp: 500, sell_price: 450, barcode: "LO-" + name.replace(/\W/g, "") + i, reorder_level: 5 }, s)),
+        });
+        if (!r.success) throw new Error(name + ": " + r.message);
+    };
+    // stock, low alert, Fill up to → fill at this branch
+    mk("Big Fill", [{ opening_stock: 3, reorder_level: 10, max_level: 40 }]); // 3 left → 37
+    mk("Mid Low", [{ opening_stock: 8, reorder_level: 10, max_level: 30 }]); // 8 left → 22
+    mk("Zed Below", [{ max_level: 22 }]); // below zero (made so just below) → 22, an empty shelf
+    mk("Alpha Out", [{ max_level: 22 }]); // none → 22
+    mk("Small Fill", [{ opening_stock: 5, reorder_level: 5, max_level: 10 }]); // 5 left → 5
+    mk("No Max Low", [{ opening_stock: 3 }]); // low, no Fill up to → 0
+    mk("No Max Out", [{}]); // out, no Fill up to → 0
+    mk("Twin", [{ size_label: "100ml", size_ml: 100, reorder_level: 0 }, { size_label: "50ml", size_ml: 50, reorder_level: 0 }]); // out, 100ml saved first
+    const zed = oc("getCatalog", {}).data.variants.find((v) => v.barcode === "LO-ZedBelow0").id;
+    check("low order: stock can be taken below zero for the test", oc("adjustStock", { variant_id: zed, mode: "remove", qty: 2 }).success);
+
+    const mine = (x) => names.indexOf(x.name) >= 0;
+    const card = (b, as) => (as || oc)("dashboard", {}, b).data;
+    const order = (b, as) => card(b, as).low_stock.filter(mine).map((x) => x.name + " " + x.size);
+    const ownerHere = order(1);
+    check("Home's low list (owner, one branch): most to fill first; equal fills emptiest first (below zero = empty), then A–Z; no Fill up to last, emptiest first, then A–Z, then size",
+        ownerHere.join() === ["Big Fill 50ml", "Alpha Out 50ml", "Zed Below 50ml", "Mid Low 50ml", "Small Fill 50ml", "No Max Out 50ml", "Twin 50ml", "Twin 100ml", "No Max Low 50ml"].join(), ownerHere);
+
+    // a salesperson is never sent Fill up to: emptiest first, as before
+    oc("saveUser", { name: "Order Seller", email: "order-sp@x.in", role: "salesperson", password: "shop-pass-1", branch_id: 1, branch_ids: [1] });
+    const spTok = oEnv.call("login", { email: "order-sp@x.in", password: "shop-pass-1" }).data.token;
+    const sp = (a, p, b) => oEnv.call(a, p, spTok, b === undefined ? 1 : b);
+    const emptiest = ["Alpha Out 50ml", "No Max Out 50ml", "Twin 50ml", "Twin 100ml", "Zed Below 50ml", "Big Fill 50ml", "No Max Low 50ml", "Small Fill 50ml", "Mid Low 50ml"].join();
+    check("...a salesperson's (no fill): emptiest first, then A–Z", order(1, sp).join() === emptiest && card(1, sp).low_stock.every((x) => !("fill" in x)), order(1, sp));
+
+    // two branches: each shelf has its own order; "All branches" has no fill, so emptiest first
+    const B2 = oc("saveBranch", { name: "Order Shop", code: "OS" }).data.id;
+    const ownerB2 = order(B2);
+    check("...at the second branch (none of anything): the biggest Fill up to first",
+        ownerB2.join() === ["Big Fill 50ml", "Mid Low 50ml", "Alpha Out 50ml", "Zed Below 50ml", "Small Fill 50ml", "No Max Low 50ml", "No Max Out 50ml", "Twin 50ml", "Twin 100ml"].join(), ownerB2);
+    const allB = card(0);
+    check("...'All branches' (two shelves, no fill): emptiest first, as before", order(0).join() === emptiest && allB.low_stock.every((x) => !("fill" in x)), order(0));
+
+    // the card's 15 are taken after the order: a big fill shows even with more than 15 empty shelves
+    for (let i = 1; i <= 16; i++) mk("Empty " + String(i).padStart(2, "0"), [{ reorder_level: 0 }]);
+    const many = card(1);
+    const top = many.low_stock.map((x) => x.name);
+    check("...with 16 more empty ones (no Fill up to): the card still starts with the 5 to fill, then empty ones A–Z",
+        many.low_stock.length === 15 && many.low_stock_count === 25 && top.slice(0, 6).join() === "Big Fill,Alpha Out,Zed Below,Mid Low,Small Fill,Empty 01" && top[14] === "Empty 10", top);
+    const spMany = card(1, sp).low_stock;
+    check("...a salesperson's card: empty shelves only (emptiest first, as before)", spMany.length === 15 && spMany.every((x) => x.stock_qty <= 0), spMany.map((x) => x.name + ":" + x.stock_qty));
+}
+
 // ---- "Sold at": a size only some branches sell is not shown, nor called out of stock, where it isn't sold ----
 {
     const sEnv = createEnv();

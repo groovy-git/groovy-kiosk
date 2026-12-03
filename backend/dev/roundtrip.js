@@ -24,7 +24,7 @@ const lib = (f) => import(pathToFileURL(path.join(__dirname, "..", "..", "fronte
 
 (async () => {
     const { parseCSV, catalogToImportCSV, withoutInfoColumns, importParts, checkImport, excelText, IMPORT_TEMPLATE, refillListCSV } = await lib("files.js");
-    const { buildCatalog, isLow } = await lib("catalog.js");
+    const { buildCatalog, isLow, fillQty, byFill } = await lib("catalog.js");
 
     const env = createEnv();
     const { ctx, call } = env;
@@ -253,6 +253,47 @@ const lib = (f) => import(pathToFileURL(path.join(__dirname, "..", "..", "fronte
     check("the whole list (over 2,000 rows) exports and imports back unchanged, in parts",
         rowsBig.length === sizes + 2499 && again.length === 3 && again.every((r) => r.success && r.data.updated === 0 && r.data.errors.length === 0)
         && again.reduce((n, r) => n + r.data.unchanged, 0) === rowsBig.length, again.map((r) => r.message));
+
+    // ---- Low stock and Out of stock, most to fill first: the app's lists (byFill) and Home's card agree ----
+    // a spread of Fill up to (some the same) on this branch's low sizes, among the 2,499 empty ones above with none
+    const catF0 = catalogNow();
+    const fillRows = parseCSV(catalogToImportCSV(catF0, branches)); // one row per item, in the same order
+    let nFill = 0;
+    catF0.items.forEach((it, i) => {
+        if (it.active && it.here && isLow(it) && !it.name.startsWith("Bulk Item")) fillRows[i].max_level = String((Number(it.reorder) || 0) + 4 + (nFill++ % 4) * 3);
+    });
+    const fRes = send(fillRows);
+    check("low order: Fill up to set on this branch's low sizes", nFill >= 5 && fRes.every((r) => r.success && r.data.errors.length === 0) && fRes.reduce((n, r) => n + r.data.updated, 0) === nFill, { nFill, res: fRes.map((r) => r.message || r.data.updated) });
+    const catF = buildCatalog(oc("getCatalog", {}).data, branches.length);
+    const lowRule = (i) => i.active && i.here && isLow(i); // Stock.jsx PILL.low
+    const appLow = byFill(catF.items.filter(lowRule));
+    const appOut = byFill(catF.items.filter((i) => i.active && i.here && i.stock <= 0)); // PILL.out
+    const ids = (xs) => xs.map((x) => x.variant_id || x.id).join();
+    const inOrder = (xs) => xs.every((b, i) => {
+        if (!i) return true;
+        const a = xs[i - 1], fa = fillQty(a), fb = fillQty(b), la = Math.max(0, a.stock), lb = Math.max(0, b.stock);
+        return fa > fb || (fa === fb && (la < lb || (la === lb && (a.name.localeCompare(b.name) < 0 || (a.name === b.name && (a.size_ml || 0) <= (b.size_ml || 0))))));
+    });
+    const fills = appLow.map((i) => fillQty(i));
+    const homeO = oc("dashboard", {}).data;
+    check("Low stock pill: biggest fill first, then the emptiest shelf, then A–Z", inOrder(appLow), appLow.slice(0, 20).map((i) => [i.name, i.size, fillQty(i), i.stock]));
+    check("...the fills set come first, a spread with some the same, then every size with none",
+        fills.slice(0, nFill).every((f) => f > 0) && fills.slice(nFill).every((f) => f === 0) && new Set(fills.slice(0, nFill)).size >= 2 && new Set(fills.slice(0, nFill)).size < nFill, fills.slice(0, nFill + 2));
+    check("...Home's card is the top 15 of that list, size for size, and counts the same", homeO.low_stock.length === 15 && ids(homeO.low_stock) === ids(appLow.slice(0, 15)) && homeO.low_stock_count === appLow.length,
+        { card: homeO.low_stock.map((x) => [x.name, x.size, x.fill]), app: appLow.slice(0, 15).map((i) => [i.name, i.size, fillQty(i)]) });
+    check("Out of stock pill: the same order (the whole Fill up to first)", inOrder(appOut) && appOut.length > 2000 && fillQty(appOut[0]) > 0 && fillQty(appOut[appOut.length - 1]) === 0);
+    check("the refill and out-of-stock files follow the screen's order",
+        parseCSV(refillListCSV(catF, appLow, branches, here)).every((r, i) => r.product === appLow[i].name && r.size_label === appLow[i].size) &&
+        parseCSV(refillListCSV(catF, appOut, branches, here)).every((r, i) => r.product === appOut[i].name && r.size_label === appOut[i].size));
+    const SP = call("login", { email: "sameer@demo.local", password: "kiosk-test-42" }).data.token;
+    const spLow = byFill(buildCatalog(call("getCatalog", {}, SP, 1).data, branches.length).items.filter(lowRule));
+    const spHome = call("dashboard", {}, SP, 1).data;
+    check("a salesperson (never sent Fill up to): emptiest first, and Home's card is still the top of their list",
+        spLow.every((i) => fillQty(i) === 0) && inOrder(spLow) && ids(spHome.low_stock) === ids(spLow.slice(0, 15)) && spHome.low_stock.every((x) => x.stock_qty <= 0 && !("fill" in x)),
+        { card: spHome.low_stock.map((x) => [x.name, x.stock_qty]), app: spLow.slice(0, 15).map((i) => [i.name, i.stock]) });
+    const tSort = performance.now();
+    for (let r = 0; r < 20; r++) byFill(catF.items.filter(lowRule));
+    console.log(`(low order: ${appLow.length} low sizes of ${catF.items.length} filtered and sorted in ${((performance.now() - tSort) / 20).toFixed(2)} ms on this PC)`);
 
     // ---- a manager's file has cost too; nobody else has the action ----
     const M = call("login", { email: "manager@demo.local", password: "kiosk-test-42" }).data.token;

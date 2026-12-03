@@ -5,7 +5,7 @@ import { api } from "../lib/api";
 import { useCachedFetch } from "../lib/cached";
 import { runBusy } from "../lib/busy";
 import { navigate, useRoute } from "../lib/router";
-import { searchItems, lookupBarcode, isLow, fillQty, soldAt } from "../lib/catalog";
+import { searchItems, lookupBarcode, isLow, fillQty, soldAt, byFill } from "../lib/catalog";
 import { PAGE, MIN_SEARCH, useSearchQuery, useMoreOnScroll } from "../lib/listing";
 import { inr, fmtDateTime, qtyLabel, r3, plural, istDate } from "../lib/format";
 import { beepError, beepOk } from "../lib/feedback";
@@ -78,7 +78,12 @@ function Products() {
     for (const i of catalog.items) for (const k in PILL) if (PILL[k](i)) n[k]++;
     return n;
   }, [catalog]);
-  const list = useMemo(() => searchItems(catalog.items.filter(PILL[filter] || PILL.all), query), [catalog, query, filter]);
+  // Low stock and Out of stock: most to fill first (byFill), on one shelf. "All branches" shows no number
+  // to fill (two shelves), so it stays A–Z there, like every other pill
+  const list = useMemo(() => {
+    const found = searchItems(catalog.items.filter(PILL[filter] || PILL.all), query);
+    return shelf && (filter === "low" || filter === "out") ? byFill(found) : found;
+  }, [catalog, query, filter, shelf]);
 
   // a new search or pill starts from the top again
   useEffect(() => setShown(PAGE), [query, filter]);

@@ -11,6 +11,15 @@ export const isLow = (item, stock = item.stock) => stock <= 0 || (item.reorder >
 // Stock below zero is an empty shelf, not a deeper hole to fill.
 export const fillQty = (item, stock = item.stock) => (item.max > 0 && isLow(item, stock) ? r3(Math.max(0, item.max - Math.max(0, stock))) : 0);
 
+// The Low stock and Out of stock lists: most to put back first, then the emptiest shelf (below zero is
+// empty), then as they came — A–Z, the catalogue's order (the sort is stable). Without "Fill up to" (a
+// salesperson is never sent it) that is emptiest first. The same order as Home's card (reports.gs).
+export const byFill = (items) =>
+  items
+    .map((it) => ({ it, fill: fillQty(it), left: Math.max(0, it.stock) }))
+    .sort((a, b) => b.fill - a.fill || a.left - b.left)
+    .map((x) => x.it);
+
 /* "Sold at" — the same rule as soldAt_ in backend/branches.gs. */
 
 // the branch ids a size is limited to, from "1,2" as stored; [] = every branch (blank, the usual)
